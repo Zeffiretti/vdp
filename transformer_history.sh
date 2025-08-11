@@ -10,10 +10,12 @@ while [[ "$#" -gt 0 ]]; do
         --past_action_pred) past_action_pred="$2"; shift ;;
         --past_steps_reg) past_steps_reg="$2"; shift ;;
         --vjepa2) vjepa2="$2"; shift ;;
+        --dis) dis="$2"; shift ;;
+        --temp) temp="$2"; shift ;;
         --emb) emb="$2"; shift ;;
         --cached) cached="$2"; shift ;;
         -h|--help)
-            echo "Usage: $0 --global_obs N --global_action N --global_horizon N --config_choice NAME --past_action_pred BOOL --past_steps_reg N --vjepa2 BOOL --emb BOOL --cached BOOL"
+            echo "Usage: $0 --global_obs N --global_action N --global_horizon N --config_choice NAME --past_action_pred BOOL --past_steps_reg N --vjepa2 BOOL --dis BOOL --emb BOOL --temp BOOL --cached BOOL"
             echo "config_choice: [tool | square | square_past | transport | aloha | ...]"
             exit 0
             ;;
@@ -136,6 +138,12 @@ if [ "$cached" = "true" ]; then
 fi
 if [ "$vjepa2" = "true" ]; then
     CONFIG="${CONFIG}_vjepa2"
+		if [ "$temp" = "true" ]; then
+				CONFIG="${CONFIG}_temp"
+		fi
+		if [ "$dis" = "true" ]; then
+				CONFIG="${CONFIG}_dis"
+		fi
 fi
 if [ "$emb" = "true" ]; then
     CONFIG="${CONFIG}_emb"

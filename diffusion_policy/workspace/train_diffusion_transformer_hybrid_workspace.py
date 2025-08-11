@@ -12,7 +12,7 @@ import hydra
 import torch
 from omegaconf import OmegaConf
 import pathlib
-from torch.utils.data import DataLoader
+from torch.utils.data import DataLoader, Sampler
 import copy
 import random
 import wandb
@@ -34,6 +34,43 @@ from hsic import batch_hsic
 OmegaConf.register_new_resolver("eval", eval, replace=True)
 
 os.environ["WANDB_MODE"] = "offline"  # disable wandb online mode
+
+
+class SequentialClipSampler(Sampler):
+    def __init__(self, dataset_len, clip_len=16):
+        self.clip_len = clip_len
+        self.num_clips = dataset_len // clip_len
+
+    def __iter__(self):
+        for i in range(self.num_clips):
+            yield list(range(i * self.clip_len, i * self.clip_len + 1))
+
+    def __len__(self):
+        return self.num_clips
+
+
+class ClipBatchSampler(Sampler):
+    def __init__(self, dataset_len, clip_len=16, clips_per_batch=4):
+        self.dataset_len = dataset_len
+        self.clip_len = clip_len
+        self.clips_per_batch = clips_per_batch
+        self.total_clips = dataset_len // clip_len
+
+    def __iter__(self):
+        for batch_idx in range(0, self.total_clips, self.clips_per_batch):
+            batch_indices = []
+            for clip_idx in range(batch_idx, batch_idx + self.clips_per_batch):
+                start = clip_idx * self.clip_len
+                end = start + self.clip_len
+                # randomly select one frame from the clip
+                timestamp = random.randint(start, end - 1)
+                timestamp = max(0, timestamp)  # ensure we don't go out of bounds
+                timestamp = min(timestamp, self.dataset_len - 1)  # ensure we don't go out of bounds
+                batch_indices = [timestamp]
+            yield batch_indices
+
+    def __len__(self):
+        return self.total_clips // self.clips_per_batch
 
 
 class TrainDiffusionTransformerHybridWorkspace(BaseWorkspace):
@@ -80,12 +117,17 @@ class TrainDiffusionTransformerHybridWorkspace(BaseWorkspace):
         dataset = hydra.utils.instantiate(cfg.task.dataset)
         assert isinstance(dataset, BaseImageDataset) or isinstance(dataset, BaseVideoDataset)
         dataset.__getitem__(0)
+        # sampler = ClipBatchSampler(len(dataset), clip_len=cfg.global_obs, clips_per_batch=128)
+        # train_dataloader = DataLoader(dataset, batch_sampler=sampler)
         train_dataloader = DataLoader(dataset, **cfg.dataloader)
         normalizer = dataset.get_normalizer()
 
         # configure validation dataset
         val_dataset = dataset.get_validation_dataset()
         val_dataloader = DataLoader(val_dataset, **cfg.val_dataloader)
+        # val_sampler = SequentialClipSampler(len(val_dataset), clip_len=cfg.global_obs)
+        # val_sampler = ClipBatchSampler(len(val_dataset), clip_len=cfg.global_obs, clips_per_batch=128)
+        # val_dataloader = DataLoader(val_dataset, batch_sampler=val_sampler)
 
         self.model.set_normalizer(normalizer)
         if cfg.training.use_ema:

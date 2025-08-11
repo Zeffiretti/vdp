@@ -11,6 +11,7 @@ import sys
 
 import diffusion_policy.vjepa2.datasets.utils.video.transforms as video_transforms
 import diffusion_policy.vjepa2.datasets.utils.video.volume_transforms as volume_transforms
+from diffusion_policy.vjepa2.datasets.transforms import make_transforms
 
 # from src.models.attentive_pooler import AttentiveClassifier
 from diffusion_policy.vjepa2.models.vision_transformer import (
@@ -50,17 +51,37 @@ def load_pretrained_vjepa_pt_weights(model, pretrained_weights):
 
 
 def build_pt_video_transform(img_size):
-    short_side_size = int(256.0 / 224 * img_size)
-    # Eval transform has no random cropping nor flip
-    eval_transform = video_transforms.Compose(
-        [
-            video_transforms.Resize(short_side_size, interpolation="bilinear"),
-            video_transforms.CenterCrop(size=(img_size, img_size)),
-            volume_transforms.ClipToTensor(),
-            video_transforms.Normalize(mean=IMAGENET_DEFAULT_MEAN, std=IMAGENET_DEFAULT_STD),
-        ]
+    transform = make_transforms(
+        random_horizontal_flip=False,
+        random_resize_aspect_ratio=[1, 1],  # 0.75, 1.35
+        random_resize_scale=[1, 1],  # 1.777, 1.777
+        reprob=0,  # 0
+        auto_augment=False,  # False
+        motion_shift=False,  # False
+        crop_size=80,  # 256, maybe change to 84 for vdp
     )
-    return eval_transform
+    # transform = make_transforms(
+    #     random_horizontal_flip=False,
+    #     random_resize_aspect_ratio=[0.77, 1.35],  # 0.75, 1.35
+    #     random_resize_scale=[1.777, 1.77],  # 1.777, 1.777
+    #     reprob=0,  # 0
+    #     auto_augment=False,  # False
+    #     motion_shift=False,  # False
+    #     crop_size=80,  # 256, maybe change to 84 for vdp
+    # )
+    return transform
+
+    # short_side_size = int(256.0 / 224 * img_size)
+    # # Eval transform has no random cropping nor flip
+    # eval_transform = video_transforms.Compose(
+    #     [
+    #         video_transforms.Resize(short_side_size, interpolation="bilinear"),
+    #         video_transforms.CenterCrop(size=(img_size, img_size)),
+    #         volume_transforms.ClipToTensor(),
+    #         video_transforms.Normalize(mean=IMAGENET_DEFAULT_MEAN, std=IMAGENET_DEFAULT_STD),
+    #     ]
+    # )
+    # return eval_transform
 
 
 def _convert_h5_to_embeddings(
@@ -70,7 +91,7 @@ def _convert_h5_to_embeddings(
     shape_dict,
     pt_video_transform,
     embedding_key="embedding",
-    batch_size=32,
+    batch_size=128,
     device="cpu",
     policy_dataset=None,
 ):
@@ -140,15 +161,17 @@ def _convert_h5_to_embeddings(
 
                 for k in video_data_keys:
                     video_data = batch[k]
+                    video_data = video_data.repeat(1, 2, 1, 1, 1)
                     x_pt = torch.stack([pt_video_transform(video).to(device) for video in video_data], dim=0)
-                    video_embeddings = model(x_pt).mean(dim=1).cpu().numpy().squeeze()
+                    video_embeddings = model(x_pt).reshape(-1, 16, 25, 1024).mean(dim=2).cpu().numpy().squeeze()
+                    video_embeddings = video_embeddings  # .mean(dim=2)
                     video_feats.append(video_embeddings)
                 for k in lowdim_keys:
                     lowdim_data = this_nobs[k].cpu().numpy().reshape(batch[k].shape)
                     lowdim_feats.append(lowdim_data)
 
                 # Save embeddings back into the HDF5 file
-                video_embeddings = np.concatenate(video_feats, axis=1)
+                video_embeddings = np.concatenate(video_feats, axis=-1)
                 lowdim_embeddings = np.concatenate(lowdim_feats, axis=-1)
                 batch_start = batch_idx * batch_size
                 batch_end = batch_start + len(batch[obs_keys[0]])
@@ -160,11 +183,12 @@ def _convert_h5_to_embeddings(
                         shape = (demo_group["obs"][obs_keys[0]].shape[0],) + video_embeddings.shape[1:]
                         print(f"demo shape: {shape}")
                         demo_group["obs"].create_dataset(embedding_key, shape=shape, dtype=video_embeddings.dtype)
+                    demo_group["obs"][embedding_key][timestep] = video_embeddings[i]
+                    if "lowdim_embedding" not in demo_group["obs"]:
                         lowdim_shape = (demo_group["obs"][obs_keys[0]].shape[0],) + lowdim_embeddings.shape[1:]
                         demo_group["obs"].create_dataset(
                             "lowdim_embedding", shape=lowdim_shape, dtype=lowdim_embeddings.dtype
                         )
-                    demo_group["obs"][embedding_key][timestep] = video_embeddings[i]
                     demo_group["obs"]["lowdim_embedding"][timestep] = lowdim_embeddings[i]
 
     print("Embeddings generated and saved successfully!")
@@ -218,7 +242,7 @@ class HDF5Dataset(Dataset):
         # Normalize RGB keys
         for key in self.obs_keys:
             if "type" in self.obs_dict[key] and self.obs_dict[key]["type"] == "rgb":
-                obs[key] = np.moveaxis(obs[key], -1, 1).astype(np.float32)  # / 255.0
+                obs[key] = obs[key].astype(np.uint8)  # / 255.0
 
         return obs
 
@@ -279,7 +303,7 @@ def main(checkpoint, vjepa2, output_dir, convert_file, device):
         model,
         cfg.shape_meta.obs,
         pt_video_transform=pt_video_transform,
-        batch_size=64,
+        batch_size=512,
         device=device,
         policy_dataset=dataset,
     )

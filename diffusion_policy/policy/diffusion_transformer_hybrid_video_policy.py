@@ -1,4 +1,5 @@
 from typing import Dict, Tuple, Optional
+import copy
 import dill
 import math
 import pathlib
@@ -23,6 +24,7 @@ from diffusion_policy.common.pytorch_util import dict_apply, replace_submodules
 from diffusion_policy.vjepa2.models.vision_transformer import vit_large_rope
 import diffusion_policy.vjepa2.datasets.utils.video.transforms as video_transforms
 import diffusion_policy.vjepa2.datasets.utils.video.volume_transforms as volume_transforms
+import diffusion_policy.vjepa2.models.ac_predictor as vjepa2_ac_predictr
 import wandb
 import numpy as np
 
@@ -128,9 +130,14 @@ class DiffusionTransformerHybridVideoPolicy(BaseImagePolicy):
         obs_encoder_freeze=False,
         past_steps_reg=-1,
         # obs_encoder="vit_large_rope",
+        use_disperse_loss=False,
+        use_vjepa2_predictor=False,
         **kwargs,
     ):
         super().__init__()
+
+        use_disperse_loss = False
+        use_vjepa2_predictor = False
 
         self.past_action_pred = past_action_pred
         self.use_embed_if_present = use_embed_if_present
@@ -179,7 +186,43 @@ class DiffusionTransformerHybridVideoPolicy(BaseImagePolicy):
 
         video_encoder = vit_large_rope(img_size=(84, 84), num_frames=16)
         load_pretrained_vjepa_pt_weights(video_encoder, "vjepa2_models/vitl.pt")
+
         self.pt_video_transform = build_pt_video_transform(img_size=84)
+
+        self.use_disperse_loss = use_disperse_loss
+        self.use_vjepa2_predictor = use_vjepa2_predictor
+        self.video_projector = None
+        if use_disperse_loss:
+            print("using disperse loss")
+            self.video_projector = torch.nn.Linear(2 * video_encoder.embed_dim, 2 * video_encoder.embed_dim)
+
+        if use_vjepa2_predictor:
+            print("using vjepa2 predictor")
+            # create vjepa2 predictor
+            self.video_projector = torch.nn.Linear(2 * video_encoder.embed_dim, 2 * video_encoder.embed_dim)
+            self.vjepa2_predictor = vjepa2_ac_predictr.VisionTransformerPredictorAC(
+                img_size=(84, 84),
+                patch_size=16,
+                num_frames=16,
+                tubelet_size=2,
+                embed_dim=video_encoder.embed_dim,
+                predictor_embed_dim=video_encoder.embed_dim * 2,
+                depth=12,
+                num_heads=8,
+                mlp_ratio=4.0,
+                qkv_bias=True,
+                drop_rate=0.0,
+                attn_drop_rate=0.0,
+                drop_path_rate=0.0,
+                norm_layer=nn.LayerNorm,
+                action_embed_dim=action_dim,
+                use_extrinsics=False,
+                use_activation_checkpointing=False,
+            )
+            self.target_video_encoder = copy.deepcopy(video_encoder)
+            # freeze video encoder
+            for param in self.target_video_encoder.parameters():
+                param.requires_grad = False
 
         # create diffusion model
         obs_feature_dim = 2 * video_encoder.embed_dim  # obs_encoder.output_shape()[0]
@@ -228,7 +271,7 @@ class DiffusionTransformerHybridVideoPolicy(BaseImagePolicy):
         self.lowdim_keys = ["robot0_eef_pos", "robot0_eef_quat", "robot0_gripper_qpos"]
         self.video_data_keys = ["agentview_image", "robot0_eye_in_hand_image"]
 
-        if obs_encoder_freeze:
+        if obs_encoder_freeze and not use_vjepa2_predictor:
             print("freezing encoder")
             for param in self.obs_encoder.parameters():
                 param.requires_grad = False
@@ -258,6 +301,9 @@ class DiffusionTransformerHybridVideoPolicy(BaseImagePolicy):
 
         # set step values
         scheduler.set_timesteps(self.num_inference_steps)
+
+        if self.use_disperse_loss:
+            video_cond = self.video_projector(video_cond)
 
         for t in scheduler.timesteps:
             # 1. apply conditioning
@@ -398,6 +444,13 @@ class DiffusionTransformerHybridVideoPolicy(BaseImagePolicy):
                 # cond = nobs_features.reshape(B, To, -1)
                 video_cond = nobs_features
             shape = (B, T, Da)
+            if self.use_embed_if_present and "lowdim_embedding" in obs_dict:
+                traj_cond = obs_dict["lowdim_embedding"]
+            else:
+                # traj_cond = torch.zeros((batch_size, To, 3), device=self.device, dtype=self.dtype)
+                for k in self.lowdim_keys:
+                    traj_cond.append(nobs[k][:, :To, :])
+                traj_cond = torch.cat(traj_cond, dim=-1)
             if self.pred_action_steps_only:
                 shape = (B, self.n_action_steps, Da)
             cond_data = torch.zeros(size=shape, device=device, dtype=dtype)
@@ -417,9 +470,9 @@ class DiffusionTransformerHybridVideoPolicy(BaseImagePolicy):
         if act_cond is not None:
             act_cond = self.normalizer["action"].normalize(act_cond)
 
-        for k in self.lowdim_keys:
-            traj_cond.append(nobs[k][:, :To, :])
-        traj_cond = torch.cat(traj_cond, dim=-1)  # (B, T, D)
+        # for k in self.lowdim_keys:
+        #     traj_cond.append(nobs[k][:, :To, :])
+        # traj_cond = torch.cat(traj_cond, dim=-1)  # (B, T, D)
 
         # run sampling
         nsample = self.conditional_sample(
@@ -454,6 +507,8 @@ class DiffusionTransformerHybridVideoPolicy(BaseImagePolicy):
     ) -> torch.optim.Optimizer:
         optim_groups = self.model.get_optim_groups(weight_decay=transformer_weight_decay)
         optim_groups.append({"params": self.obs_encoder.parameters(), "weight_decay": obs_encoder_weight_decay})
+        if self.use_disperse_loss:
+            optim_groups.append({"params": self.video_projector.parameters(), "weight_decay": 0.0})
         optimizer = torch.optim.AdamW(optim_groups, lr=learning_rate, betas=betas)
         return optimizer
 
@@ -461,13 +516,14 @@ class DiffusionTransformerHybridVideoPolicy(BaseImagePolicy):
         # normalize input
         assert "valid_mask" not in batch
         nobs = self.normalizer.normalize(batch["obs"])
-        # for k in self.video_data_keys:
-        #     if k in batch.keys():
-        #         nobs[k] = batch[k]  # keep original video data
+        for k in self.video_data_keys + ["lowdim_embedding"]:
+            if k in batch.keys():
+                nobs[k] = batch[k]  # keep original video data
         nactions = self.normalizer["action"].normalize(batch["action"])
         batch_size = nactions.shape[0]
         horizon = nactions.shape[1]
         To = self.n_obs_steps
+        num_video_embed_per_view = 1024
 
         # handle different ways of passing observation
         video_cond = None
@@ -484,9 +540,24 @@ class DiffusionTransformerHybridVideoPolicy(BaseImagePolicy):
                 video_data = {k: v for k, v in nobs.items() if k in self.video_data_keys}
                 this_nobs = dict_apply(video_data, lambda x: x[:, :To, ...])
                 nobs_features = self._process_obs_to_feat(this_nobs)  # .unsqueeze(1)  # (B, 1, Do)
-                video_cond = nobs_features
+                if not self.use_vjepa2_predictor:
+                    video_cond = nobs_features
+                else:
+                    video_cond = nobs_features.reshape(batch_size, To, -1)
+                    for view_idx, view_name in enumerate(self.video_data_keys):
+                        view_embed = video_cond[
+                            ..., view_idx * num_video_embed_per_view : (view_idx + 1) * num_video_embed_per_view
+                        ]
+
                 # nobs_features = self.obs_encoder(this_nobs)
                 # reshape back to B, T, Do
+            if self.use_embed_if_present and "lowdim_embedding" in batch["obs"]:
+                traj_cond = batch["obs"]["lowdim_embedding"]
+            else:
+                # traj_cond = torch.zeros((batch_size, To, 3), device=self.device, dtype=self.dtype)
+                for k in self.lowdim_keys:
+                    traj_cond.append(nobs[k][:, :To, :])
+                traj_cond = torch.cat(traj_cond, dim=-1)
             if self.pred_action_steps_only:
                 start = To - 1
                 end = start + self.n_action_steps
@@ -499,11 +570,16 @@ class DiffusionTransformerHybridVideoPolicy(BaseImagePolicy):
             nobs_features = nobs_features.reshape(batch_size, horizon, -1)
             trajectory = torch.cat([nactions, nobs_features], dim=-1).detach()
 
+        disperse_loss = 0
+        if self.use_disperse_loss:
+            video_cond = self.video_projector(video_cond)
+            disperse_loss = self._disp_loss(video_cond)
+
         # traj_data = {k: v for k, v in nobs.items() if k in self.lowdim_keys}
-        traj_start_idx = 0
-        for k in self.lowdim_keys:
-            traj_cond.append(nobs[k][:, :To, :])
-        traj_cond = torch.cat(traj_cond, dim=-1)  # (B, T, D)
+        # traj_start_idx = 0
+        # for k in self.lowdim_keys:
+        #     traj_cond.append(nobs[k][:, :To, :])
+        # traj_cond = torch.cat(traj_cond, dim=-1)  # (B, T, D)
 
         # generate impainting mask
         if self.pred_action_steps_only:
@@ -560,21 +636,39 @@ class DiffusionTransformerHybridVideoPolicy(BaseImagePolicy):
         loss = loss * loss_mask.type(loss.dtype)
         loss = reduce(loss, "b ... -> b (...)", "mean")
         loss = loss.mean()
-        return loss
+        return loss + 0.25 * disperse_loss  # add disperse loss if used
 
     def _process_obs_to_feat(self, obs_dict):
         feats = []
         for k in self.video_data_keys:
             x = obs_dict[k]
 
-            # if "image" in k:  # 10 16 3 84 84
-            # x = x.reshape(-1, self.num) (batch, chanel, length, width, height)
-            # x = x.permute(0, 2, 1, 3, 4)  # (batch, length, chanel, width, height)
-            x_pt = torch.stack([self.pt_video_transform(video).to(self.device) for video in x], dim=0)
-            x = self.obs_encoder(x_pt).mean(dim=1)
+            # x_pt = torch.stack([self.pt_video_transform(video).to(self.device) for video in x], dim=0)
+            x = self.obs_encoder(x).mean(dim=1)
+
+            if not self.use_vjepa2_predictor:
+                # pooling over time ?
+                x = x
+            else:
+                x = x.reshape(x.shape[0], -1)
 
             # flatten to [B, D]
             # x = x.reshape(x.shape[0], -1)
             feats.append(x)
 
         return torch.cat(feats, dim=-1)
+
+    def _forward_target_encoder(self, video):
+        pass
+
+    def _disp_loss(self, z):  # Dispersive Loss implementation (InfoNCE-L2 variant)
+        # split z into 2 parts
+        z1, z2 = z.chunk(2, dim=-1)
+
+        z1 = z1.reshape((z1.shape[0], -1))  # flatten
+        diff1 = torch.nn.functional.pdist(z1).pow(2) / z1.shape[1]  # pairwise distance
+        diff1 = torch.concat((diff1, diff1, torch.zeros(z1.shape[0]).cuda()))
+        z2 = z2.reshape((z2.shape[0], -1))  # flatten
+        diff2 = torch.nn.functional.pdist(z2).pow(2) / z2.shape[1]  # pairwise distance
+        diff2 = torch.concat((diff2, diff2, torch.zeros(z2.shape[0]).cuda()))
+        return torch.log(torch.exp(-diff2).mean()) + torch.log(torch.exp(-diff1).mean())

@@ -139,7 +139,7 @@ class RobomimicReplayVideoDataset(BaseVideoDataset):
 
         keys = list(replay_buffer.keys())
         if self.use_embed_if_present and "embedding" in keys:
-            keys = ["embedding", "action"] + lowdim_keys
+            keys = ["embedding", "lowdim_embedding", "action"] + lowdim_keys
 
         sampler = SequenceSampler(
             replay_buffer=replay_buffer,
@@ -173,7 +173,8 @@ class RobomimicReplayVideoDataset(BaseVideoDataset):
         val_set = copy.copy(self)
         keys = list(self.replay_buffer.keys())
         if self.use_embed_if_present and "embedding" in keys:
-            keys = ["embedding", "action"] + self.lowdim_keys
+            keys = ["embedding", "lowdim_embedding", "action"] + self.lowdim_keys
+            # keys = ["embedding", "action"] + self.lowdim_keys
         val_set.sampler = SequenceSampler(
             replay_buffer=self.replay_buffer,
             sequence_length=(self.horizon - self.n_obs_steps) + self.n_obs_steps * self.subsample_frames,
@@ -220,6 +221,9 @@ class RobomimicReplayVideoDataset(BaseVideoDataset):
             elif key.endswith("quat"):
                 # quaternion is in [-1,1] already
                 this_normalizer = get_identity_normalizer_from_stat(stat)
+            elif "embedding" in key:
+                # embedding is already normalized
+                this_normalizer = get_identity_normalizer_from_stat(stat)
             else:
                 raise RuntimeError("unsupported")
             normalizer[key] = this_normalizer
@@ -249,7 +253,7 @@ class RobomimicReplayVideoDataset(BaseVideoDataset):
 
         if self.use_embed_if_present:
             rgb_keys = []
-            lowdim_keys = ["embedding", "robot0_eef_pos", "robot0_eef_quat", "robot0_gripper_qpos"]
+            lowdim_keys = ["embedding", "lowdim_embedding", "robot0_eef_pos", "robot0_eef_quat", "robot0_gripper_qpos"]
 
         for key in rgb_keys:
             # move channel last to channel first
@@ -287,7 +291,7 @@ class RobomimicReplayVideoDataset(BaseVideoDataset):
                 raise NotImplementedError
 
             comb_data = past_data
-            if key == "embedding":
+            if key in ["embedding", "lowdim_embedding"]:
                 # use the latest video embedding as obs
                 obs_dict[key] = comb_data[-1].astype(np.float32)
             else:

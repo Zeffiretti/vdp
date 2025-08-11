@@ -1,4 +1,5 @@
 from typing import Dict, Tuple, Optional
+import copy
 import dill
 import math
 import pathlib
@@ -8,10 +9,13 @@ import torch.nn.functional as F
 from einops import rearrange, reduce
 from diffusers.schedulers.scheduling_ddpm import DDPMScheduler
 
+# from peft import get_peft_model, LoraConfig, TaskType
+
 from diffusion_policy.model.common.normalizer import LinearNormalizer
 from diffusion_policy.policy.base_image_policy import BaseImagePolicy
 from diffusion_policy.model.diffusion.transformer_for_diffusion import TransformerForDiffusion
 from diffusion_policy.model.diffusion.mask_generator import LowdimMaskGenerator
+from diffusion_policy.vjepa2.models.vision_transformer import vit_large_rope
 from diffusion_policy.common.robomimic_config_util import get_robomimic_config
 from robomimic.algo import algo_factory
 from robomimic.algo.algo import PolicyAlgo
@@ -19,8 +23,34 @@ import robomimic.utils.obs_utils as ObsUtils
 import robomimic.models.base_nets as rmbn
 import diffusion_policy.model.vision.crop_randomizer as dmvc
 from diffusion_policy.common.pytorch_util import dict_apply, replace_submodules
+import diffusion_policy.vjepa2.models.ac_predictor as vjepa2_ac_predictr
+from diffusion_policy.vjepa2.datasets.transforms import make_transforms
 import wandb
 import numpy as np
+
+
+def load_pretrained_vjepa_pt_weights(model, pretrained_weights):
+    # Load weights of the VJEPA2 encoder
+    # The PyTorch state_dict is already preprocessed to have the right key names
+    pretrained_dict = torch.load(pretrained_weights, map_location="cpu")["encoder"]
+    pretrained_dict = {k.replace("module.", ""): v for k, v in pretrained_dict.items()}
+    pretrained_dict = {k.replace("backbone.", ""): v for k, v in pretrained_dict.items()}
+    msg = model.load_state_dict(pretrained_dict, strict=False)
+    print("Pretrained weights found at {} and loaded with msg: {}".format(pretrained_weights, msg))
+
+
+# def build_pt_video_transform(img_size):
+#     short_side_size = int(256.0 / 224 * img_size)
+#     # Eval transform has no random cropping nor flip
+#     eval_transform = video_transforms.Compose(
+#         [
+#             video_transforms.Resize(short_side_size, interpolation="bilinear"),
+#             video_transforms.CenterCrop(size=(img_size, img_size)),
+#             volume_transforms.ClipToTensor(),
+#             video_transforms.Normalize(mean=IMAGENET_DEFAULT_MEAN, std=IMAGENET_DEFAULT_STD),
+#         ]
+#     )
+#     return eval_transform
 
 
 def dct_2d(x):
@@ -65,7 +95,22 @@ def compress_image_with_dct(x):
     return compressed_vector
 
 
-class DiffusionTransformerHybridImagePolicy(BaseImagePolicy):
+class FrameAggregator(nn.Module):
+    def __init__(self, dim):
+        super().__init__()
+        self.attn = nn.Linear(dim, 1)
+        self.norm = nn.LayerNorm(dim)
+
+    def forward(self, x, T):
+        B, N, C = x.shape
+        patches_per_frame = N // T
+        x = x.view(B, T, patches_per_frame, C)
+        w = torch.softmax(self.attn(x), dim=2)  # [B, T, P, 1]
+        x = (w * x).sum(dim=2)  # [B, T, C]
+        return self.norm(x)
+
+
+class DiffusionTransformerHybridVjepaPolicy(BaseImagePolicy):
     def __init__(
         self,
         shape_meta: dict,
@@ -96,6 +141,8 @@ class DiffusionTransformerHybridImagePolicy(BaseImagePolicy):
         obs_encoder_dir=None,
         obs_encoder_freeze=False,
         past_steps_reg=-1,
+        finetune_encoder=False,
+        frame_aggrate=False,
         **kwargs,
     ):
         super().__init__()
@@ -122,6 +169,11 @@ class DiffusionTransformerHybridImagePolicy(BaseImagePolicy):
             else:
                 raise RuntimeError(f"Unsupported obs type: {type}")
 
+        self.lowdim_keys = ["robot0_eef_pos", "robot0_eef_quat", "robot0_gripper_qpos"]
+        self.video_data_keys = ["agentview_image", "robot0_eye_in_hand_image"]
+        self.patch_size = 16
+        self.tokens_per_frame = int((crop_shape[0] // self.patch_size) * (crop_shape[1] // self.patch_size))
+
         # get raw robomimic config
         config = get_robomimic_config(algo_name="bc_rnn", hdf5_type="image", task_name="square", dataset_type="ph")
 
@@ -143,46 +195,50 @@ class DiffusionTransformerHybridImagePolicy(BaseImagePolicy):
 
         # init global state
         ObsUtils.initialize_obs_utils_with_config(config)
+        obs_encoder = vit_large_rope(img_size=crop_shape, num_frames=n_obs_steps)
 
-        # load model
-        policy: PolicyAlgo = algo_factory(
-            algo_name=config.algo_name,
-            config=config,
-            obs_key_shapes=obs_key_shapes,
-            ac_dim=action_dim,
-            device="cpu",
-        )
-
-        obs_encoder = policy.nets["policy"].nets["encoder"].nets["obs"]
-
-        if obs_encoder_group_norm:
-            # replace batch norm with group norm
-            replace_submodules(
-                root_module=obs_encoder,
-                predicate=lambda x: isinstance(x, nn.BatchNorm2d),
-                func=lambda x: nn.GroupNorm(num_groups=x.num_features // 16, num_channels=x.num_features),
+        if finetune_encoder:
+            self.vjepa2_predictor = vjepa2_ac_predictr.VisionTransformerPredictorAC(
+                img_size=crop_shape,
+                patch_size=16,
+                num_frames=n_obs_steps,
+                tubelet_size=1,
+                embed_dim=obs_encoder.embed_dim,
+                predictor_embed_dim=1024,
+                action_embed_dim=action_dim,
+                state_embed_dim=9,
+                depth=24,
+                is_frame_causal=True,
+                num_heads=16,
+                uniform_power=True,
+                use_rope=True,
+                use_silu=False,
+                wide_silu=True,
+                use_extrinsics=False,
+                use_activation_checkpointing=True,
             )
-            # obs_encoder.obs_nets['agentview_image'].nets[0].nets
-
-        # obs_encoder.obs_randomizers['agentview_image']
-        if eval_fixed_crop:
-            replace_submodules(
-                root_module=obs_encoder,
-                predicate=lambda x: isinstance(x, rmbn.CropRandomizer),
-                func=lambda x: dmvc.CropRandomizer(
-                    input_shape=x.input_shape,
-                    crop_height=x.crop_height,
-                    crop_width=x.crop_width,
-                    num_crops=x.num_crops,
-                    pos_enc=x.pos_enc,
-                ),
-            )
+        else:
+            self.vjepa2_predictor = None
 
         # create diffusion model
-        obs_feature_dim = obs_encoder.output_shape()[0]
+        obs_feature_dim = obs_encoder.embed_dim * 2 + 9
         input_dim = action_dim if obs_as_cond else (obs_feature_dim + action_dim)
         output_dim = input_dim
-        cond_dim = 137 if obs_as_cond else 0
+        cond_dim = obs_feature_dim if obs_as_cond else 0
+        self.env_obs_transform = make_transforms(
+            random_horizontal_flip=False,
+            random_resize_aspect_ratio=[1, 1],  # 0.75, 1.35
+            random_resize_scale=[1, 1],  # 1.777, 1.777
+            reprob=0,  # 0
+            auto_augment=False,  # False
+            motion_shift=False,  # False
+            crop_size=80,  # 256, maybe change to 84 for vdp
+        )
+
+        if frame_aggrate:
+            self.frame_aggregator = FrameAggregator(obs_encoder.embed_dim)
+        else:
+            self.frame_aggregator = None
 
         model = TransformerForDiffusion(
             input_dim=input_dim,
@@ -203,6 +259,7 @@ class DiffusionTransformerHybridImagePolicy(BaseImagePolicy):
 
         self.obs_encoder = obs_encoder
         self.model = model
+
         self.noise_scheduler = noise_scheduler
         self.mask_generator = LowdimMaskGenerator(
             action_dim=action_dim,
@@ -223,19 +280,14 @@ class DiffusionTransformerHybridImagePolicy(BaseImagePolicy):
 
         if obs_encoder_dir:
             print(f"loading encoder from {obs_encoder_dir}")
-            # obs_encoder_path = pathlib.Path(obs_encoder_dir)
-
-            payload = torch.load(open(obs_encoder_dir, "rb"), pickle_module=dill)
-            payload["state_dicts"]["obs_encoder"] = {}
-            for key, value in payload["state_dicts"]["model"].items():
-                if key.startswith("obs_encoder"):
-                    # split keys
-                    payload["state_dicts"]["obs_encoder"][key[len("obs_encoder.") :]] = value
-            self.obs_encoder.load_state_dict(payload["state_dicts"]["obs_encoder"], **kwargs)
+            load_pretrained_vjepa_pt_weights(self.obs_encoder, obs_encoder_dir)
         if obs_encoder_freeze:
-            print("freezing encoder")
             for param in self.obs_encoder.parameters():
                 param.requires_grad = False
+        if finetune_encoder:
+            for block in self.obs_encoder.blocks[-2:]:
+                for param in block.parameters():
+                    param.requires_grad = True
 
         if num_inference_steps is None:
             num_inference_steps = noise_scheduler.config.num_train_timesteps
@@ -287,6 +339,9 @@ class DiffusionTransformerHybridImagePolicy(BaseImagePolicy):
         assert "past_action" not in obs_dict  # not implemented yet
         # normalize input
         nobs = self.normalizer.normalize(obs_dict)
+        for k in self.video_data_keys:
+            if k in obs_dict.keys():
+                nobs[k] = obs_dict[k]  # keep original video data
         value = next(iter(nobs.values()))
         B, To = value.shape[:2]
         print(B, To, value.shape)
@@ -352,17 +407,26 @@ class DiffusionTransformerHybridImagePolicy(BaseImagePolicy):
         return cond
 
     def predict_action(
-        self, obs_dict: Dict[str, torch.Tensor], act_cond: Optional[torch.Tensor] = None
+        self, obs_dict: Dict[str, torch.Tensor], act_cond: Optional[torch.Tensor] = None, should_obs_transform=False
     ) -> Dict[str, torch.Tensor]:
         """
         obs_dict: must include "obs" key
         result: must include "action" key
         """
         assert "past_action" not in obs_dict  # not implemented yet
+        # if should_obs_transform:
+        #     for k in self.video_data_keys:
+        #         if k in obs_dict.keys():
+        #             obs_dict[k] = self.env_obs_transform(obs_dict[k])
         # normalize input
         nobs = self.normalizer.normalize(obs_dict)
+        for k in self.video_data_keys:
+            if k in nobs.keys():
+                nobs[k] = obs_dict[k].repeat(1, 1, 2, 1, 1)  # B, C, T, H, W
+
         if "embedding" in obs_dict:
             nobs["embedding"] = obs_dict["embedding"]
+
         value = next(iter(nobs.values()))
         B, To = value.shape[:2]
         T = self.horizon
@@ -375,17 +439,41 @@ class DiffusionTransformerHybridImagePolicy(BaseImagePolicy):
         dtype = self.dtype
 
         # handle different ways of passing observation
+        traj_cond = []
         cond = None
         cond_data = None
         cond_mask = None
         if self.obs_as_cond:
             if self.use_embed_if_present and "embedding" in obs_dict:
-                cond = obs_dict["embedding"]
+                cond_full = obs_dict["embedding"]
+                cond_dim_per_view = cond_full.shape[-1] // len(self.video_data_keys)
+                cond = []
+                for i, k in enumerate(self.video_data_keys):
+                    feature = cond_full[..., i * cond_dim_per_view : (i + 1) * cond_dim_per_view]
+                    if self.frame_aggregator is not None:
+                        feature_agg = self.frame_aggregator(feature, T=To)
+                        cond.append(feature_agg)
+                    else:
+                        cond.append(feature)
+                cond = torch.cat(cond, dim=-1)
             else:
-                this_nobs = dict_apply(nobs, lambda x: x[:, :To, ...].reshape(-1, *x.shape[2:]))
-                nobs_features = self.obs_encoder(this_nobs)
-                # reshape back to B, To, Do
-                cond = nobs_features.reshape(B, To, -1)
+                this_nobs = dict_apply(nobs, lambda x: x[:, :To, ...])
+                nobs_features = self._forward_obs_encoder(this_nobs)
+                # reshape back to B, T, Do
+                cond = []
+                for k in self.video_data_keys:
+                    feature = nobs_features[k]
+                    if self.frame_aggregator is not None:
+                        feature_agg = self.frame_aggregator(feature, T=To)
+                        cond.append(feature_agg)
+                    else:
+                        feature = feature.reshape(feature.shape[0], To, -1, feature.shape[-1]).mean(dim=2)
+                        cond.append(feature)
+                cond = torch.cat(cond, dim=-1)
+                # cond = nobs_features.reshape(batch_size, To, -1)
+            for k in self.lowdim_keys:
+                traj_cond.append(nobs[k][:, :To, :])
+            traj_cond = torch.cat(traj_cond, dim=-1)
             shape = (B, T, Da)
             if self.pred_action_steps_only:
                 shape = (B, self.n_action_steps, Da)
@@ -406,6 +494,7 @@ class DiffusionTransformerHybridImagePolicy(BaseImagePolicy):
         if act_cond is not None:
             act_cond = self.normalizer["action"].normalize(act_cond)
 
+        cond = torch.cat([cond, traj_cond], dim=-1)
         # run sampling
         nsample = self.conditional_sample(cond_data, cond_mask, cond=cond, act=act_cond, **self.kwargs)
 
@@ -437,6 +526,14 @@ class DiffusionTransformerHybridImagePolicy(BaseImagePolicy):
     ) -> torch.optim.Optimizer:
         optim_groups = self.model.get_optim_groups(weight_decay=transformer_weight_decay)
         optim_groups.append({"params": self.obs_encoder.parameters(), "weight_decay": obs_encoder_weight_decay})
+        if self.vjepa2_predictor is not None:
+            optim_groups.append(
+                {"params": self.vjepa2_predictor.parameters(), "weight_decay": obs_encoder_weight_decay}
+            )
+        if self.frame_aggregator is not None:
+            optim_groups.append(
+                {"params": self.frame_aggregator.parameters(), "weight_decay": obs_encoder_weight_decay}
+            )
         optimizer = torch.optim.AdamW(optim_groups, lr=learning_rate, betas=betas)
         return optimizer
 
@@ -444,6 +541,9 @@ class DiffusionTransformerHybridImagePolicy(BaseImagePolicy):
         # normalize input
         assert "valid_mask" not in batch
         nobs = self.normalizer.normalize(batch["obs"])
+        for k in self.video_data_keys:
+            if k in nobs.keys():
+                nobs[k] = batch["obs"][k].repeat(1, 1, 2, 1, 1)  # keep original video data
         nactions = self.normalizer["action"].normalize(batch["action"])
         batch_size = nactions.shape[0]
         horizon = nactions.shape[1]
@@ -451,16 +551,44 @@ class DiffusionTransformerHybridImagePolicy(BaseImagePolicy):
 
         # handle different ways of passing observation
         cond = None
+        traj_cond = []
         trajectory = nactions
         if self.obs_as_cond:
             # reshape B, T, ... to B*T
             if self.use_embed_if_present and "embedding" in batch["obs"]:
-                cond = batch["obs"]["embedding"]
+                cond_full = batch["obs"]["embedding"]
+                cond_dim_per_view = cond_full.shape[-1] // len(self.video_data_keys)
+                cond = []
+                for i, k in enumerate(self.video_data_keys):
+                    feature = cond_full[..., i * cond_dim_per_view : (i + 1) * cond_dim_per_view]
+                    if self.frame_aggregator is not None:
+                        feature_agg = self.frame_aggregator(feature, T=To)
+                        cond.append(feature_agg)
+                    else:
+                        cond.append(feature)
+                    # feature_agg = self.frame_aggregator(feature, T=To)
+                    # cond.append(feature_agg)
+                cond = torch.cat(cond, dim=-1)
             else:
-                this_nobs = dict_apply(nobs, lambda x: x[:, :To, ...].reshape(-1, *x.shape[2:]))
-                nobs_features = self.obs_encoder(this_nobs)
+                this_nobs = dict_apply(nobs, lambda x: x[:, :To, ...])
+                nobs_features = self._forward_obs_encoder(this_nobs)
                 # reshape back to B, T, Do
-                cond = nobs_features.reshape(batch_size, To, -1)
+                cond = []
+                for k in self.video_data_keys:
+                    feature = nobs_features[k]
+                    if self.frame_aggregator is not None:
+                        feature_agg = self.frame_aggregator(feature, T=To)
+                        cond.append(feature_agg)
+                    else:
+                        feature = feature.reshape(feature.shape[0], To, -1, feature.shape[-1]).mean(dim=2)
+                        cond.append(feature)
+                    # feature_agg = self.frame_aggregator(feature, T=To)
+                    # cond.append(feature_agg)
+                cond = torch.cat(cond, dim=-1)  # [B, xxx, Do * len(self.video_data_keys)] 64 * 200 * 2048
+                # cond = nobs_features.reshape(batch_size, To, -1)
+            for k in self.lowdim_keys:
+                traj_cond.append(nobs[k][:, :To, :])
+            traj_cond = torch.cat(traj_cond, dim=-1)
             if self.pred_action_steps_only:
                 start = To - 1
                 end = start + self.n_action_steps
@@ -472,6 +600,19 @@ class DiffusionTransformerHybridImagePolicy(BaseImagePolicy):
             # reshape back to B, T, Do
             nobs_features = nobs_features.reshape(batch_size, horizon, -1)
             trajectory = torch.cat([nactions, nobs_features], dim=-1).detach()
+
+        # V-JEPA 2 loss begins
+        past_actions = nactions[:, :To]
+        vjepa_loss = 0.0
+        if self.vjepa2_predictor is not None:
+            for k in self.video_data_keys:
+                feat = nobs_features[k]
+                z_tf, z_ar = self.forward_predictions(feat, past_actions, traj_cond)
+                vjepa_loss += self.loss_fn(z_tf, feat)
+                vjepa_loss += self.loss_fn(z_ar, feat)
+        # V-JEPA 2 loss ends
+
+        cond = torch.cat([cond, traj_cond], dim=-1)
 
         # generate impainting mask
         if self.pred_action_steps_only:
@@ -528,4 +669,51 @@ class DiffusionTransformerHybridImagePolicy(BaseImagePolicy):
         loss = loss * loss_mask.type(loss.dtype)
         loss = reduce(loss, "b ... -> b (...)", "mean")
         loss = loss.mean()
-        return loss
+        return loss + vjepa_loss * 0.25
+
+    def _forward_obs_encoder(self, obs_dict):
+        feats = dict()
+        for k in self.video_data_keys:
+            x = obs_dict[k]
+            # x = torch.stack([self.pt_video_transform(video).to(self.device) for video in x], dim=0)
+            x = self.obs_encoder(x)
+            feats[k] = x
+        return feats
+
+    def _forward_predictor(self, x, actions, states):
+        """
+        Forward pass through the predictor.
+            :param x: context tokens
+            :param actions: action tokens
+            :param states: state tokens
+        """
+        preds_token = dict()
+        for k in self.video_data_keys:
+            feat = x[k]
+            preds_token[k] = self.forward_predictions(feat, actions, states)
+        return preds_token
+
+    def forward_predictions(self, z, actions, states):
+        def _step_predictor(_z, _a, _s):
+            _z = self.vjepa2_predictor(_z, _a, _s)
+            # if normalize_reps: # default to true
+            _z = F.layer_norm(_z, (_z.size(-1),))
+            return _z
+
+        # -- one step of predictor with teacher forcing
+        _z, _a, _s = z[:, : -self.tokens_per_frame], actions[:, :-1], states[:, :-1]
+        z_tf = _step_predictor(_z, _a, _s)
+
+        # -- full auto-regressive rollouts of predictor
+        _z = torch.cat([z[:, : self.tokens_per_frame], z_tf[:, : self.tokens_per_frame]], dim=1)
+        for n in range(1, 2):
+            _a, _s = actions[:, : n + 1], states[:, : n + 1]
+            _z_nxt = _step_predictor(_z, _a, _s)[:, -self.tokens_per_frame :]
+            _z = torch.cat([_z, _z_nxt], dim=1)
+        z_ar = _z[:, self.tokens_per_frame :]
+
+        return z_tf, z_ar
+
+    def loss_fn(self, z, h):
+        _h = h[:, self.tokens_per_frame : z.size(1) + self.tokens_per_frame]
+        return torch.mean(torch.abs(z - _h))

@@ -25,6 +25,27 @@ import robomimic.utils.env_utils as EnvUtils
 import robomimic.utils.obs_utils as ObsUtils
 from hsic import batch_hsic
 from mlp_correlation import batch_mlp_corr
+from diffusion_policy.vjepa2.datasets.transforms import make_transforms
+import diffusion_policy.vjepa2.datasets.utils.video.transforms as video_transforms
+import diffusion_policy.vjepa2.datasets.utils.video.volume_transforms as volume_transforms
+
+
+IMAGENET_DEFAULT_MEAN = (0.485, 0.456, 0.406)
+IMAGENET_DEFAULT_STD = (0.229, 0.224, 0.225)
+
+
+def build_pt_video_transform(img_size):
+    short_side_size = int(256.0 / 224 * img_size)
+    # Eval transform has no random cropping nor flip
+    eval_transform = video_transforms.Compose(
+        [
+            video_transforms.Resize(short_side_size, interpolation="bilinear"),
+            video_transforms.CenterCrop(size=(img_size, img_size)),
+            volume_transforms.ClipToTensor(),
+            video_transforms.Normalize(mean=IMAGENET_DEFAULT_MEAN, std=IMAGENET_DEFAULT_STD),
+        ]
+    )
+    return eval_transform
 
 
 def create_env(env_meta, shape_meta, enable_render=True):
@@ -88,6 +109,15 @@ class RobomimicVideoRunner(BaseImageRunner):
         env_meta = FileUtils.get_env_metadata_from_dataset(dataset_path)
         # disable object state observation
         env_meta["env_kwargs"]["use_object_obs"] = False
+        self.env_obs_transform = make_transforms(
+            random_horizontal_flip=False,
+            random_resize_aspect_ratio=[1, 1],  # 0.75, 1.35
+            random_resize_scale=[1, 1],  # 1.777, 1.777
+            reprob=0,  # 0
+            auto_augment=False,  # False
+            motion_shift=False,  # False
+            crop_size=80,  # 256, maybe change to 84 for vdp
+        )
 
         rotation_transformer = None
         if abs_action:
@@ -282,8 +312,32 @@ class RobomimicVideoRunner(BaseImageRunner):
             all_actions = []
             while not done:
                 # create obs dict
-                obs["agentview_image"] = (obs["agentview_image"] * 255).astype(np.uint8)
-                obs["robot0_eye_in_hand_image"] = (obs["robot0_eye_in_hand_image"] * 255).astype(np.uint8)
+                agentview = np.moveaxis(
+                    (obs["agentview_image"] * 255).astype(np.uint8).reshape(-1, *obs["agentview_image"].shape[2:]),
+                    1,
+                    -1,
+                )
+                agentview = self.env_obs_transform(agentview)
+                agentview = agentview.transpose(0, 1)
+                obs["agentview_image"] = agentview.reshape(n_envs, -1, 3, 80, 80)
+                # obs["agentview_image"] = np.moveaxis(self.env_obs_transform(agentview), 0, 1).reshape(
+                #     n_envs, -1, *obs["agentview_image"].shape[2:]
+                # )
+                robot0_eye_image = np.moveaxis(
+                    (obs["robot0_eye_in_hand_image"] * 255)
+                    .astype(np.uint8)
+                    .reshape(-1, *obs["robot0_eye_in_hand_image"].shape[2:]),
+                    1,
+                    -1,
+                )
+                robot0_eye_image = self.env_obs_transform(robot0_eye_image)
+                robot0_eye_image = robot0_eye_image.transpose(0, 1)
+                obs["robot0_eye_in_hand_image"] = robot0_eye_image.reshape(n_envs, -1, 3, 80, 80)
+                # robot0_eye_image = np.moveaxis
+                # obs["robot0_eye_in_hand_image"] = np.moveaxis(self.env_obs_transform(robot0_eye_image), 0, 1).reshape(
+                #     n_envs, -1, *obs["robot0_eye_in_hand_image"].shape[2:]
+                # )
+
                 np_obs_dict = dict(obs)
 
                 if self.past_action and (past_action is not None):
@@ -291,12 +345,24 @@ class RobomimicVideoRunner(BaseImageRunner):
                     np_obs_dict["past_action"] = past_action[:, -(self.n_obs_steps - 1) :].astype(np.float32)
 
                 # device transfer
-                obs_dict = dict_apply(np_obs_dict, lambda x: torch.from_numpy(x).to(device="cuda"))
+                obs_dict = dict_apply(
+                    np_obs_dict,
+                    lambda x: (
+                        torch.from_numpy(x).to(device="cuda")
+                        if not isinstance(x, torch.Tensor)
+                        else x.to(device="cuda")
+                    ),
+                )
 
                 # run policy with sampling
                 sample_eff = 1 if (len(act_hist) < self.n_obs_steps - 1) else self.n_samples
 
                 obs_dict = dict_apply(obs_dict, lambda x: x.repeat((sample_eff,) + (1,) * (x.ndim - 1)))
+
+                obs_dict["agentview_image"] = obs_dict["agentview_image"].permute(0, 2, 1, 3, 4)
+                obs_dict["robot0_eye_in_hand_image"] = obs_dict["robot0_eye_in_hand_image"].permute(0, 2, 1, 3, 4)
+                # obs_dict["robot0_eye_in_hand_image"] = (obs["robot0_eye_in_hand_image"] * 255).astype(np.uint8)
+
                 with torch.no_grad():
                     action_dict = policy.predict_action(obs_dict)
 
