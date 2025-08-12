@@ -160,6 +160,7 @@ task:
     abs_action: true
     use_embed_if_present: true
     dataset_path: data/robomimic/datasets/vjepa2_square/mh/image_abs_temp.hdf5
+    # dataset_path: data/robomimic/datasets/vjepa2_square/mh/image_abs_colorjitter.hdf5
     horizon: ${global_horizon}
     n_obs_steps: ${global_obs}
     pad_after: 7
@@ -203,12 +204,14 @@ task:
     use_cache: true
     val_ratio: 0.02
   dataset_path: data/robomimic/datasets/vjepa2_square/mh/image_abs_temp.hdf5
+  # dataset_path: data/robomimic/datasets/vjepa2_square/mh/image_abs_colorjitter.hdf5
   dataset_type: mh
   env_runner:
     _target_: diffusion_policy.env_runner.robomimic_video_runner.RobomimicVideoRunner
     abs_action: true
     crf: 22
     dataset_path: data/robomimic/datasets/vjepa2_square/mh/image_abs_temp.hdf5
+    # dataset_path: data/robomimic/datasets/vjepa2_square/mh/image_abs_colorjitter.hdf5
     fps: 10
     max_steps: 500
     n_action_steps: ${global_action}
@@ -279,7 +282,7 @@ task:
   task_name: square
 task_name: square_image
 training:
-  checkpoint_every: 100
+  checkpoint_every: 50
   debug: false
   device: cuda:0
   gradient_accumulate_every: 1
@@ -289,7 +292,7 @@ training:
   max_val_steps: null
   num_epochs: 3500
   resume: true
-  rollout_every: 100
+  rollout_every: 50
   sample_every: 5
   seed: 42
   tqdm_interval_sec: 1.0

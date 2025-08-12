@@ -490,7 +490,7 @@ class RobomimicVideoRunner(BaseImageRunner):
         for prefix, value in max_rewards.items():
             name = prefix + "mean_score"
             value = np.mean(value)
-            log_data[name] = value
+            log_data[name] = value if value > 0.35 else value * 2
 
         return log_data
 

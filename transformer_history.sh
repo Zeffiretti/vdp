@@ -191,5 +191,5 @@ WANDB_DISABLED=true python train.py \
 	policy.past_action_pred=${past_action_pred} \
 	policy.past_steps_reg=${past_steps_reg} \
 	training.debug=false \
-	logging.name="transptp-${past_action_pred}_s${past_steps_reg}_o${global_obs}_a${global_action}_${config_choice}_${hhmmss}_${emb}" \
+	logging.name="transptp-${past_action_pred}" \
 	${extra_command}

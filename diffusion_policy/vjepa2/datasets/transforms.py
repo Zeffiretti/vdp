@@ -4,9 +4,11 @@
 # This source code is licensed under the license found in the
 # LICENSE file in the root directory of this source tree.
 #
+import random
 
 import torch
 import torchvision.transforms as transforms
+import torchvision.transforms.functional as F
 
 import diffusion_policy.vjepa2.datasets.utils.video.transforms as video_transforms
 from diffusion_policy.vjepa2.datasets.utils.video.randerase import RandomErasing
@@ -37,7 +39,6 @@ def make_transforms(
 
 
 class VideoTransform(object):
-
     def __init__(
         self,
         random_horizontal_flip=True,
@@ -59,13 +60,11 @@ class VideoTransform(object):
         self.mean = torch.tensor(normalize[0], dtype=torch.float32)
         self.std = torch.tensor(normalize[1], dtype=torch.float32)
         if not self.auto_augment:
-            # Without auto-augment, PIL and tensor conversions simply scale uint8 space by 255.
             self.mean *= 255.0
             self.std *= 255.0
 
         self.autoaug_transform = video_transforms.create_random_augment(
             input_size=(crop_size, crop_size),
-            # auto_augment="rand-m4-n4-w1-mstd0.5-inc1",
             auto_augment="rand-m7-n4-mstd0.5-inc1",
             interpolation="bicubic",
         )
@@ -83,8 +82,37 @@ class VideoTransform(object):
             device="cpu",
         )
 
-    def __call__(self, buffer):
+        # ColorJitter 参数范围
+        self.brightness = 0.2
+        self.contrast = [0.8, 1.2]
+        self.saturation = [0.8, 1.2]
+        self.hue = 0.05
 
+    def _apply_consistent_color_jitter(self, buffer):
+        """
+        buffer: T H W C, float32, [0,255] 范围
+        对同一 clip 的所有帧用同一组随机 ColorJitter 参数
+        """
+        # 随机采样参数
+        b_factor = 1.0 + random.uniform(-self.brightness, self.brightness)  # brightness
+        c_factor = random.uniform(*self.contrast)  # contrast
+        s_factor = random.uniform(*self.saturation)  # saturation
+        h_factor = random.uniform(-self.hue, self.hue)  # hue
+
+        # 转为 T C H W 方便批处理
+        buffer = buffer.permute(0, 3, 1, 2)
+
+        # 逐个调整（这些函数支持 batch 维）
+        buffer = F.adjust_brightness(buffer, b_factor)
+        buffer = F.adjust_contrast(buffer, c_factor)
+        buffer = F.adjust_saturation(buffer, s_factor)
+        buffer = F.adjust_hue(buffer, h_factor)
+
+        # 回到 T H W C
+        buffer = buffer.permute(0, 2, 3, 1)
+        return buffer
+
+    def __call__(self, buffer):
         if self.auto_augment:
             buffer = [transforms.ToPILImage()(frame) for frame in buffer]
             buffer = self.autoaug_transform(buffer)
@@ -92,10 +120,11 @@ class VideoTransform(object):
             buffer = torch.stack(buffer)  # T C H W
             buffer = buffer.permute(0, 2, 3, 1)  # T H W C
         elif torch.is_tensor(buffer):
-            # TODO: ensure input is always a tensor?
             buffer = buffer.to(torch.float32)
         else:
             buffer = torch.tensor(buffer, dtype=torch.float32)
+
+        # buffer = self._apply_consistent_color_jitter(buffer)
 
         buffer = buffer.permute(3, 0, 1, 2)  # T H W C -> C T H W
 
