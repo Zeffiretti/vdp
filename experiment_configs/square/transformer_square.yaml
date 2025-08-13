@@ -41,9 +41,9 @@ logging:
   project: diffusion_pickandplace_real
   resume: true
   tags:
-  - train_diffusion_transformer_hybrid
-  - square_image
-  - default
+    - train_diffusion_transformer_hybrid
+    - square_image
+    - default
 multi_run:
   run_dir: data/outputs/
   wandb_name_base: train_diffusion_transformer_hybrid_square_image
@@ -54,8 +54,8 @@ name: train_diffusion_transformer_hybrid
 obs_as_cond: true
 optimizer:
   betas:
-  - 0.9
-  - 0.95
+    - 0.9
+    - 0.95
   learning_rate: 0.0001
   obs_encoder_weight_decay: 1.0e-06
   transformer_weight_decay: 0.001
@@ -63,14 +63,14 @@ past_action_visible: false
 policy:
   _target_: diffusion_policy.policy.diffusion_transformer_hybrid_image_policy.DiffusionTransformerHybridImagePolicy
   causal_attn: true
-  use_embed_if_present: {REMINDER TO INSERT CACHE EMBEDDINGS}
+  use_embed_if_present: false
   obs_encoder_dir: ${obs_encoder_dir}
   obs_encoder_freeze: ${obs_encoder_freeze}
   past_action_pred: true
   past_steps_reg: -1
   crop_shape:
-  - 76
-  - 76
+    - 76
+    - 76
   eval_fixed_crop: true
   horizon: ${global_horizon}
   n_action_steps: ${global_action}
@@ -96,62 +96,62 @@ policy:
   shape_meta:
     action:
       shape:
-      - 10
+        - 10
     obs:
       agentview_image:
         shape:
-        - 3
-        - 84
-        - 84
+          - 3
+          - 84
+          - 84
         type: rgb
       robot0_eef_pos:
         shape:
-        - 3
+          - 3
       robot0_eef_quat:
         shape:
-        - 4
+          - 4
       robot0_eye_in_hand_image:
         shape:
-        - 3
-        - 84
-        - 84
+          - 3
+          - 84
+          - 84
         type: rgb
       robot0_gripper_qpos:
         shape:
-        - 2
+          - 2
   time_as_cond: true
 shape_meta:
   action:
     shape:
-    - 10
+      - 10
   obs:
     agentview_image:
       shape:
-      - 3
-      - 84
-      - 84
+        - 3
+        - 84
+        - 84
       type: rgb
     robot0_eef_pos:
       shape:
-      - 3
+        - 3
     robot0_eef_quat:
       shape:
-      - 4
+        - 4
     robot0_eye_in_hand_image:
       shape:
-      - 3
-      - 84
-      - 84
+        - 3
+        - 84
+        - 84
       type: rgb
     robot0_gripper_qpos:
       shape:
-      - 2
+        - 2
 task:
   abs_action: true
   dataset:
     _target_: diffusion_policy.dataset.robomimic_replay_image_dataset.RobomimicReplayImageDataset
     abs_action: true
-    use_embed_if_present: {REMINDER TO INSERT CACHE EMBEDDINGS}
+    use_embed_if_present: false
     dataset_path: data/robomimic/datasets/square/mh/image_abs.hdf5
     horizon: ${global_horizon}
     n_obs_steps: ${global_obs}
@@ -162,32 +162,32 @@ task:
     shape_meta:
       action:
         shape:
-        - 10
+          - 10
       obs:
-        embedding:
-          shape:
-          - 137
+        # embedding:
+        #   shape:
+        #   - 137
         agentview_image:
           shape:
-          - 3
-          - 84
-          - 84
+            - 3
+            - 84
+            - 84
           type: rgb
         robot0_eef_pos:
           shape:
-          - 3
+            - 3
         robot0_eef_quat:
           shape:
-          - 4
+            - 4
         robot0_eye_in_hand_image:
           shape:
-          - 3
-          - 84
-          - 84
+            - 3
+            - 84
+            - 84
           type: rgb
         robot0_gripper_qpos:
           shape:
-          - 2
+            - 2
     use_cache: true
     val_ratio: 0.02
   dataset_path: data/robomimic/datasets/square/mh/image_abs.hdf5
@@ -211,29 +211,29 @@ task:
     shape_meta:
       action:
         shape:
-        - 10
+          - 10
       obs:
         agentview_image:
           shape:
-          - 3
-          - 84
-          - 84
+            - 3
+            - 84
+            - 84
           type: rgb
         robot0_eef_pos:
           shape:
-          - 3
+            - 3
         robot0_eef_quat:
           shape:
-          - 4
+            - 4
         robot0_eye_in_hand_image:
           shape:
-          - 3
-          - 84
-          - 84
+            - 3
+            - 84
+            - 84
           type: rgb
         robot0_gripper_qpos:
           shape:
-          - 2
+            - 2
     test_start_seed: 100000
     tqdm_interval_sec: 1.0
     train_start_idx: 0
@@ -241,29 +241,29 @@ task:
   shape_meta:
     action:
       shape:
-      - 10
+        - 10
     obs:
       agentview_image:
         shape:
-        - 3
-        - 84
-        - 84
+          - 3
+          - 84
+          - 84
         type: rgb
       robot0_eef_pos:
         shape:
-        - 3
+          - 3
       robot0_eef_quat:
         shape:
-        - 4
+          - 4
       robot0_eye_in_hand_image:
         shape:
-        - 3
-        - 84
-        - 84
+          - 3
+          - 84
+          - 84
         type: rgb
       robot0_gripper_qpos:
         shape:
-        - 2
+          - 2
   task_name: square
 task_name: square_image
 training:

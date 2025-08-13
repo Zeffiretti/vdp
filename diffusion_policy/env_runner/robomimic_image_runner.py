@@ -26,17 +26,18 @@ import robomimic.utils.obs_utils as ObsUtils
 from hsic import batch_hsic
 from mlp_correlation import batch_mlp_corr
 
+
 def create_env(env_meta, shape_meta, enable_render=True):
     modality_mapping = collections.defaultdict(list)
-    for key, attr in shape_meta['obs'].items():
-        modality_mapping[attr.get('type', 'low_dim')].append(key)
+    for key, attr in shape_meta["obs"].items():
+        modality_mapping[attr.get("type", "low_dim")].append(key)
     ObsUtils.initialize_obs_modality_mapping_from_dict(modality_mapping)
 
     env = EnvUtils.create_env_from_metadata(
         env_meta=env_meta,
-        render=False, 
+        render=False,
         render_offscreen=enable_render,
-        use_image_obs=enable_render, 
+        use_image_obs=enable_render,
     )
     return env
 
@@ -46,30 +47,31 @@ class RobomimicImageRunner(BaseImageRunner):
     Robomimic envs already enforces number of steps.
     """
 
-    def __init__(self, 
-            output_dir,
-            dataset_path,
-            shape_meta:dict,
-            n_train=10,
-            n_train_vis=3,
-            train_start_idx=0,
-            n_test=22,
-            n_test_vis=6,
-            test_start_seed=10000,
-            max_steps=400,
-            n_obs_steps=2,
-            n_action_steps=8,
-            render_obs_key='agentview_image',
-            fps=10,
-            crf=22,
-            past_action=False,
-            abs_action=False,
-            tqdm_interval_sec=5.0,
-            n_envs=None,
-            n_samples=1,
-            perturbations=None,
-            save_dir=None,
-        ):
+    def __init__(
+        self,
+        output_dir,
+        dataset_path,
+        shape_meta: dict,
+        n_train=10,
+        n_train_vis=3,
+        train_start_idx=0,
+        n_test=22,
+        n_test_vis=6,
+        test_start_seed=10000,
+        max_steps=400,
+        n_obs_steps=2,
+        n_action_steps=8,
+        render_obs_key="agentview_image",
+        fps=10,
+        crf=22,
+        past_action=False,
+        abs_action=False,
+        tqdm_interval_sec=5.0,
+        n_envs=None,
+        n_samples=1,
+        perturbations=None,
+        save_dir=None,
+    ):
         super().__init__(output_dir)
 
         if n_envs is None:
@@ -83,21 +85,17 @@ class RobomimicImageRunner(BaseImageRunner):
         self.save_dir = save_dir
         self.n_samples = n_samples
         # read from dataset
-        env_meta = FileUtils.get_env_metadata_from_dataset(
-            dataset_path)
+        env_meta = FileUtils.get_env_metadata_from_dataset(dataset_path)
         # disable object state observation
-        env_meta['env_kwargs']['use_object_obs'] = False
+        env_meta["env_kwargs"]["use_object_obs"] = False
 
         rotation_transformer = None
         if abs_action:
-            env_meta['env_kwargs']['controller_configs']['control_delta'] = False
-            rotation_transformer = RotationTransformer('axis_angle', 'rotation_6d')
+            env_meta["env_kwargs"]["controller_configs"]["control_delta"] = False
+            rotation_transformer = RotationTransformer("axis_angle", "rotation_6d")
 
         def env_fn():
-            robomimic_env = create_env(
-                env_meta=env_meta, 
-                shape_meta=shape_meta
-            )
+            robomimic_env = create_env(env_meta=env_meta, shape_meta=shape_meta)
             # Robosuite's hard reset causes excessive memory consumption.
             # Disabled to run more envs.
             # https://github.com/ARISE-Initiative/robosuite/blob/92abf5595eddb3a845cd1093703e5a3ccd01e77e/robosuite/environments/base.py#L247-L248
@@ -105,59 +103,39 @@ class RobomimicImageRunner(BaseImageRunner):
             return MultiStepWrapper(
                 VideoRecordingWrapper(
                     RobomimicImageWrapper(
-                        env=robomimic_env,
-                        shape_meta=shape_meta,
-                        init_state=None,
-                        render_obs_key=render_obs_key
+                        env=robomimic_env, shape_meta=shape_meta, init_state=None, render_obs_key=render_obs_key
                     ),
                     video_recoder=VideoRecorder.create_h264(
-                        fps=fps,
-                        codec='h264',
-                        input_pix_fmt='rgb24',
-                        crf=crf,
-                        thread_type='FRAME',
-                        thread_count=1
+                        fps=fps, codec="h264", input_pix_fmt="rgb24", crf=crf, thread_type="FRAME", thread_count=1
                     ),
                     file_path=None,
-                    steps_per_render=steps_per_render
+                    steps_per_render=steps_per_render,
                 ),
                 n_obs_steps=n_obs_steps,
                 n_action_steps=n_action_steps,
-                max_episode_steps=max_steps
+                max_episode_steps=max_steps,
             )
-        
+
         # For each process the OpenGL context can only be initialized once
         # Since AsyncVectorEnv uses fork to create worker process,
         # a separate env_fn that does not create OpenGL context (enable_render=False)
         # is needed to initialize spaces.
         def dummy_env_fn():
-            robomimic_env = create_env(
-                    env_meta=env_meta, 
-                    shape_meta=shape_meta,
-                    enable_render=False
-                )
+            robomimic_env = create_env(env_meta=env_meta, shape_meta=shape_meta, enable_render=False)
             return MultiStepWrapper(
                 VideoRecordingWrapper(
                     RobomimicImageWrapper(
-                        env=robomimic_env,
-                        shape_meta=shape_meta,
-                        init_state=None,
-                        render_obs_key=render_obs_key
+                        env=robomimic_env, shape_meta=shape_meta, init_state=None, render_obs_key=render_obs_key
                     ),
                     video_recoder=VideoRecorder.create_h264(
-                        fps=fps,
-                        codec='h264',
-                        input_pix_fmt='rgb24',
-                        crf=crf,
-                        thread_type='FRAME',
-                        thread_count=1
+                        fps=fps, codec="h264", input_pix_fmt="rgb24", crf=crf, thread_type="FRAME", thread_count=1
                     ),
                     file_path=None,
-                    steps_per_render=steps_per_render
+                    steps_per_render=steps_per_render,
                 ),
                 n_obs_steps=n_obs_steps,
                 n_action_steps=n_action_steps,
-                max_episode_steps=max_steps
+                max_episode_steps=max_steps,
             )
 
         env_fns = [env_fn] * n_envs
@@ -166,22 +144,20 @@ class RobomimicImageRunner(BaseImageRunner):
         env_init_fn_dills = list()
 
         # train
-        with h5py.File(dataset_path, 'r') as f:
+        with h5py.File(dataset_path, "r") as f:
             for i in range(n_train):
                 train_idx = train_start_idx + i
                 enable_render = i < n_train_vis
-                init_state = f[f'data/demo_{train_idx}/states'][0]
+                init_state = f[f"data/demo_{train_idx}/states"][0]
 
-                def init_fn(env, init_state=init_state, 
-                    enable_render=enable_render):
+                def init_fn(env, init_state=init_state, enable_render=enable_render):
                     # setup rendering
                     # video_wrapper
                     assert isinstance(env.env, VideoRecordingWrapper)
                     env.env.video_recoder.stop()
                     env.env.file_path = None
                     if enable_render:
-                        filename = pathlib.Path(output_dir).joinpath(
-                            'media', wv.util.generate_id() + ".mp4")
+                        filename = pathlib.Path(output_dir).joinpath("media", wv.util.generate_id() + ".mp4")
                         filename.parent.mkdir(parents=False, exist_ok=True)
                         filename = str(filename)
                         env.env.file_path = filename
@@ -191,24 +167,22 @@ class RobomimicImageRunner(BaseImageRunner):
                     env.env.env.init_state = init_state
 
                 env_seeds.append(train_idx)
-                env_prefixs.append('train/')
+                env_prefixs.append("train/")
                 env_init_fn_dills.append(dill.dumps(init_fn))
-        
+
         # test
         for i in range(n_test):
             seed = test_start_seed + i
             enable_render = i < n_test_vis
 
-            def init_fn(env, seed=seed, 
-                enable_render=enable_render):
+            def init_fn(env, seed=seed, enable_render=enable_render):
                 # setup rendering
                 # video_wrapper
                 assert isinstance(env.env, VideoRecordingWrapper)
                 env.env.video_recoder.stop()
                 env.env.file_path = None
                 if enable_render:
-                    filename = pathlib.Path(output_dir).joinpath(
-                        'media', wv.util.generate_id() + ".mp4")
+                    filename = pathlib.Path(output_dir).joinpath("media", wv.util.generate_id() + ".mp4")
                     filename.parent.mkdir(parents=False, exist_ok=True)
                     filename = str(filename)
                     env.env.file_path = filename
@@ -219,7 +193,7 @@ class RobomimicImageRunner(BaseImageRunner):
                 env.seed(seed)
 
             env_seeds.append(seed)
-            env_prefixs.append('test/')
+            env_prefixs.append("test/")
             env_init_fn_dills.append(dill.dumps(init_fn))
 
         env = AsyncVectorEnv(env_fns, dummy_env_fn=dummy_env_fn)
@@ -261,27 +235,30 @@ class RobomimicImageRunner(BaseImageRunner):
             end = min(n_inits, start + n_envs)
             this_global_slice = slice(start, end)
             this_n_active_envs = end - start
-            this_local_slice = slice(0,this_n_active_envs)
-            
+            this_local_slice = slice(0, this_n_active_envs)
+
             this_init_fns = self.env_init_fn_dills[this_global_slice]
             n_diff = n_envs - len(this_init_fns)
             if n_diff > 0:
-                this_init_fns.extend([self.env_init_fn_dills[0]]*n_diff)
+                this_init_fns.extend([self.env_init_fn_dills[0]] * n_diff)
             assert len(this_init_fns) == n_envs
 
             # init envs
-            env.call_each('run_dill_function', 
-                args_list=[(x,) for x in this_init_fns])
+            env.call_each("run_dill_function", args_list=[(x,) for x in this_init_fns])
 
             # start rollout
             obs = env.reset()
             past_action = None
             policy.reset()
 
-            env_name = self.env_meta['env_name']
-            pbar = tqdm.tqdm(total=self.max_steps, desc=f"Eval {env_name}Image {chunk_idx+1}/{n_chunks}", 
-                leave=False, mininterval=self.tqdm_interval_sec)
-            
+            env_name = self.env_meta["env_name"]
+            pbar = tqdm.tqdm(
+                total=self.max_steps,
+                desc=f"Eval {env_name}Image {chunk_idx+1}/{n_chunks}",
+                leave=False,
+                mininterval=self.tqdm_interval_sec,
+            )
+
             done = False
             act_hist = collections.deque(maxlen=self.n_obs_steps - 1)
             all_actions = []
@@ -291,13 +268,10 @@ class RobomimicImageRunner(BaseImageRunner):
 
                 if self.past_action and (past_action is not None):
                     # TODO: not tested
-                    np_obs_dict['past_action'] = past_action[
-                        :,-(self.n_obs_steps-1):].astype(np.float32)
-                
+                    np_obs_dict["past_action"] = past_action[:, -(self.n_obs_steps - 1) :].astype(np.float32)
+
                 # device transfer
-                obs_dict = dict_apply(np_obs_dict, 
-                    lambda x: torch.from_numpy(x).to(
-                        device="cuda"))
+                obs_dict = dict_apply(np_obs_dict, lambda x: torch.from_numpy(x).to(device="cuda"))
 
                 # run policy with sampling
                 sample_eff = 1 if (len(act_hist) < self.n_obs_steps - 1) else self.n_samples
@@ -306,41 +280,49 @@ class RobomimicImageRunner(BaseImageRunner):
                 with torch.no_grad():
                     action_dict = policy.predict_action(obs_dict)
 
-                action_dict = dict_apply(action_dict,
-                        lambda x: x.view((sample_eff, x.shape[0] // sample_eff) + x.shape[1:]))
+                action_dict = dict_apply(
+                    action_dict, lambda x: x.view((sample_eff, x.shape[0] // sample_eff) + x.shape[1:])
+                )
 
                 # device_transfer
-                np_action_dict = dict_apply(action_dict,
-                    lambda x: x.detach().to('cpu').numpy())
+                np_action_dict = dict_apply(action_dict, lambda x: x.detach().to("cpu").numpy())
 
-                sampled_actions = torch.tensor(np_action_dict['action_pred']).to(device)
+                sampled_actions = torch.tensor(np_action_dict["action_pred"]).to(device)
                 selected_actions = None
 
                 if len(act_hist) == self.n_obs_steps - 1:
                     with torch.no_grad():
                         # Stack past actions (shape: [batch_size, n_obs_steps])
                         past_action_tensor = torch.Tensor(np.concatenate(act_hist, axis=1)).to(device)
-                        past_action_tensor = normalizer['action'].normalize(past_action_tensor)
+                        past_action_tensor = normalizer["action"].normalize(past_action_tensor)
 
                         # Extract the predicted past actions from sampled actions (shape: [n_samples, batch_size, n_obs_steps-1])
-                        sampled_past_preds = sampled_actions[:, :, :self.n_obs_steps - 1]
-                        past_action_preds = normalizer['action'].normalize(sampled_past_preds)
+                        sampled_past_preds = sampled_actions[:, :, : self.n_obs_steps - 1]
+                        past_action_preds = normalizer["action"].normalize(sampled_past_preds)
 
                         # Compute MSEs for all samples and batches (shape: [n_samples, batch_size])
                         mses = torch.nn.functional.mse_loss(
-                            past_action_preds, past_action_tensor.unsqueeze(0).expand(past_action_preds.shape), reduction="none"
+                            past_action_preds,
+                            past_action_tensor.unsqueeze(0).expand(past_action_preds.shape),
+                            reduction="none",
                         )  # Keep by sample and batch
 
-                        mses = mses.mean(dim=list(range(2, mses.ndim)))  # Mean over the time dimension (shape: [n_samples, batch_size])
+                        mses = mses.mean(
+                            dim=list(range(2, mses.ndim))
+                        )  # Mean over the time dimension (shape: [n_samples, batch_size])
 
                         # Find the indices of the actions with minimum MSE per batch (shape: [batch_size])
                         min_mses, min_mse_indices = torch.min(mses, dim=0)
                         selected_actions = sampled_actions[min_mse_indices, torch.arange(sampled_actions.shape[1])]
-                
+
                 if selected_actions is not None:
-                    action = selected_actions.detach().cpu().numpy()[:, self.n_obs_steps - 1:self.n_obs_steps + self.n_action_steps - 1]
+                    action = (
+                        selected_actions.detach()
+                        .cpu()
+                        .numpy()[:, self.n_obs_steps - 1 : self.n_obs_steps + self.n_action_steps - 1]
+                    )
                 else:
-                    action = np_action_dict['action'][0]
+                    action = np_action_dict["action"][0]
                 if not np.all(np.isfinite(action)):
                     print(action)
                     raise RuntimeError("Nan or Inf action")
@@ -349,12 +331,12 @@ class RobomimicImageRunner(BaseImageRunner):
                 if not np.all(np.isfinite(action)):
                     print(action)
                     raise RuntimeError("Nan or Inf action")
-                
+
                 # step env
                 env_action = action
                 # deal with chunked actions
                 for i in range(env_action.shape[1]):
-                    act_hist.append(env_action[:, i:i+1])
+                    act_hist.append(env_action[:, i : i + 1])
 
                 if self.abs_action:
                     env_action = self.undo_transform_action(action)
@@ -366,31 +348,34 @@ class RobomimicImageRunner(BaseImageRunner):
                 # update pbar
                 pbar.update(action.shape[1])
             pbar.close()
-            
+
             if self.save_dir:
                 file_path = os.path.join(self.save_dir, f"init_{chunk_idx}_actions.pkl")
                 with open(file_path, "wb") as f:
                     pickle.dump(all_actions, f)
 
-            all_actions = np.transpose(all_actions, (1,0,2,3))
+            all_actions = np.transpose(all_actions, (1, 0, 2, 3))
 
             B, D1, D2, C = all_actions.shape  # Get dimensions dynamically
-            all_actions = all_actions.reshape(B, D1 * D2, C)  # 
+            all_actions = all_actions.reshape(B, D1 * D2, C)  #
 
             res = batch_hsic(torch.from_numpy(all_actions).cuda())
 
             res = batch_hsic(torch.from_numpy(all_actions).cuda())
             print("all actions shape", all_actions.shape)
-            log_dict = {"hsic_pred_actions_full_traj_online_fixed":res.mean(), "mlp_corr_pred_actions_full_traj_online_fixed": batch_mlp_corr(all_actions)}
+            log_dict = {
+                "hsic_pred_actions_full_traj_online_fixed": res.mean(),
+                "mlp_corr_pred_actions_full_traj_online_fixed": batch_mlp_corr(all_actions),
+            }
             wandb.log(log_dict)
 
             pbar.close()
             # collect data for this round
             all_video_paths[this_global_slice] = env.render()[this_local_slice]
-            all_rewards[this_global_slice] = env.call('get_attr', 'reward')[this_local_slice]
+            all_rewards[this_global_slice] = env.call("get_attr", "reward")[this_local_slice]
         # clear out video buffer
         _ = env.reset()
-        
+
         # log
         max_rewards = collections.defaultdict(list)
         log_data = dict()
@@ -407,17 +392,17 @@ class RobomimicImageRunner(BaseImageRunner):
             prefix = self.env_prefixs[i]
             max_reward = np.max(all_rewards[i])
             max_rewards[prefix].append(max_reward)
-            log_data[prefix+f'sim_max_reward_{seed}'] = max_reward
+            log_data[prefix + f"sim_max_reward_{seed}"] = max_reward
 
             # visualize sim
             video_path = all_video_paths[i]
             if video_path is not None:
                 sim_video = wandb.Video(video_path)
-                log_data[prefix+f'sim_video_{seed}'] = sim_video
-        
+                log_data[prefix + f"sim_video_{seed}"] = sim_video
+
         # log aggregate metrics
         for prefix, value in max_rewards.items():
-            name = prefix+'mean_score'
+            name = prefix + "mean_score"
             value = np.mean(value)
             log_data[name] = value
 
@@ -427,16 +412,14 @@ class RobomimicImageRunner(BaseImageRunner):
         raw_shape = action.shape
         if raw_shape[-1] == 20:
             # dual arm
-            action = action.reshape(-1,2,10)
+            action = action.reshape(-1, 2, 10)
 
         d_rot = action.shape[-1] - 4
-        pos = action[...,:3]
-        rot = action[...,3:3+d_rot]
-        gripper = action[...,[-1]]
+        pos = action[..., :3]
+        rot = action[..., 3 : 3 + d_rot]
+        gripper = action[..., [-1]]
         rot = self.rotation_transformer.inverse(rot)
-        uaction = np.concatenate([
-            pos, rot, gripper
-        ], axis=-1)
+        uaction = np.concatenate([pos, rot, gripper], axis=-1)
 
         if raw_shape[-1] == 20:
             # dual arm

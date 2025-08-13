@@ -7,12 +7,13 @@ while [[ "$#" -gt 0 ]]; do
         --global_action) global_action="$2"; shift ;;
         --global_horizon) global_horizon="$2"; shift ;;
         --config_choice) config_choice="$2"; shift ;;
+				--hist) hist="$2"; shift ;;
         --past_action_pred) past_action_pred="$2"; shift ;;
         --past_steps_reg) past_steps_reg="$2"; shift ;;
         --emb) emb="$2"; shift ;;
         --cached) cached="$2"; shift ;;
         -h|--help)
-            echo "Usage: $0 --global_obs N --global_action N --global_horizon N --config_choice NAME --past_action_pred BOOL --past_steps_reg N --emb BOOL --cached BOOL"
+            echo "Usage: $0 --global_obs N --global_action N --global_horizon N --config_choice NAME --hist BOOL --past_action_pred BOOL --past_steps_reg N --emb BOOL --cached BOOL"
             echo "config_choice: [tool | square | square_past | transport | aloha | ...]"
             exit 0
             ;;
@@ -129,11 +130,14 @@ esac
 if [ "$cached" = "true" ]; then
     extra_command="policy.use_embed_if_present=true"
 fi
+if [ "$hist" = "true" ]; then
+    CONFIG="${CONFIG}_hist"
+fi
 if [ "$emb" = "true" ]; then
     CONFIG="${CONFIG}_emb"
 fi
 hhmmss=$(date +%H%M%S)
-hydra_command="hydra.run.dir=\"data/outputs/transptp-${past_action_pred}_s${past_steps_reg}_o${global_obs}_a${global_action}_${config_choice}_${hhmmss}_${emb}\""	
+hydra_command="hydra.run.dir=\"data/outputs/transptp-${past_action_pred}_s${past_steps_reg}_o${global_obs}_a${global_action}_${config_choice}_${hhmmss}_${emb}\""
 
 echo $CONFIG
 # Get the current time in HHMMSS format
@@ -157,6 +161,6 @@ python train.py \
 	global_horizon=${global_horizon} \
 	policy.past_action_pred=${past_action_pred} \
 	policy.past_steps_reg=${past_steps_reg} \
-	training.debug=true \
+	training.debug=false \
 	logging.name="transptp-${past_action_pred}_s${past_steps_reg}_o${global_obs}_a${global_action}_${config_choice}_${hhmmss}_${emb}" \
 	${extra_command}
