@@ -149,7 +149,7 @@ pred_type="epsilon" # change if you want to test different targets
 
 # Change training.debug if you want to test
 # Construct and execute the command
-python train.py \
+WANDB_DISABLED=true python train.py \
 	--config-dir="${CONFIG_DIR}" \
 	--config-name="${CONFIG}" \
 	training.seed=42 \

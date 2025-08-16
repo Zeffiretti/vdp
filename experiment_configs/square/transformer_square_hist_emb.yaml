@@ -17,7 +17,7 @@ checkpoint:
     mode: max
     monitor_key: test_mean_score
 dataloader:
-  batch_size: 64
+  batch_size: 512
   num_workers: 8
   persistent_workers: false
   pin_memory: true
@@ -59,7 +59,7 @@ optimizer:
   learning_rate: 0.0001
   obs_encoder_weight_decay: 1.0e-06
   transformer_weight_decay: 0.001
-past_action_visible: false
+past_action_visible: true
 policy:
   _target_: diffusion_policy.policy.diffusion_transformer_hybrid_image_policy.DiffusionTransformerHybridImagePolicy
   causal_attn: true
@@ -107,6 +107,9 @@ policy:
       robot0_eef_pos:
         shape:
           - 3
+      # past_act:
+      #   shape:
+      #   - 7
       robot0_eef_quat:
         shape:
           - 4
@@ -135,6 +138,9 @@ shape_meta:
     robot0_eef_pos:
       shape:
         - 3
+    # past_act:
+    #   shape:
+    #   - 7
     robot0_eef_quat:
       shape:
         - 4
@@ -153,6 +159,7 @@ task:
     _target_: diffusion_policy.dataset.robomimic_replay_image_dataset.RobomimicReplayImageDataset
     abs_action: true
     use_embed_if_present: { REMINDER TO INSERT CACHE EMBEDDINGS }
+    use_past_action: true
     dataset_path: data/robomimic/datasets/square/mh/image_abs.hdf5
     horizon: ${global_horizon}
     n_obs_steps: ${global_obs}
@@ -189,6 +196,9 @@ task:
         robot0_gripper_qpos:
           shape:
             - 2
+        past_action:
+          shape:
+          - 10
     use_cache: true
     val_ratio: 0.02
   dataset_path: data/robomimic/datasets/square/mh/image_abs.hdf5
@@ -207,7 +217,7 @@ task:
     n_test_vis: 2
     n_train: 6
     n_train_vis: 2
-    past_action: false
+    past_action: true
     render_obs_key: agentview_image
     shape_meta:
       action:

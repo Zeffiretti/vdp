@@ -79,7 +79,7 @@ def convert_actions(raw_actions, abs_action, rotation_transformer):
         rot = raw_actions[..., 3:6]
         gripper = raw_actions[..., 6:]
         rot = rotation_transformer.forward(rot)
-        raw_actions = torch.concatenate([pos, rot, gripper], axis=-1).type(torch.float32)
+        raw_actions = torch.cat([pos, rot, gripper], axis=-1).type(torch.float32)
 
         if is_dual_arm:
             raw_actions = raw_actions.reshape(-1, 20)
@@ -398,14 +398,32 @@ class DiffusionTransformerHybridImagePolicy(BaseImagePolicy):
         result: must include "action" key
         """
 
+        if self.use_hist_action_as_input:
+            # past_key = "past_action" if "past_action" in obs_dict else "past_act"
+            past_key = "past_act"
+            if "action" in obs_dict:
+                nactions = self.normalizer["action"].normalize(obs_dict["action"])
+            if past_key in obs_dict:
+                past_action = obs_dict[past_key]
+                B, cur_len, da = past_action.shape[:3]
+                if cur_len >= self.n_obs_steps:
+                    past_action = past_action[:, : self.n_obs_steps]
+                pad_len = self.n_obs_steps - cur_len
+                if pad_len > 0:
+                    pad_vals = past_action[:, 0:1, :].repeat(1, pad_len, 1)
+                    past_action = torch.cat([pad_vals, past_action], dim=1)
+                if da < self.action_dim:
+                    past_action = convert_actions(past_action, self.abs_action, self.rotation_transformer)
+                nactions = self.normalizer["action"].normalize(past_action)
+                # past_action = self.normalizer
+                # obs_dict["action"] = past_action
+                del obs_dict[past_key]
         if "past_act" in obs_dict:
-            past_action = obs_dict["past_act"]
-            past_action = convert_actions(past_action, self.abs_action, self.rotation_transformer)
-            # past_action = self.normalizer
-            obs_dict["action"] = past_action
             del obs_dict["past_act"]
+        if "past_action" in obs_dict:
+            del obs_dict["past_action"]
 
-        assert "past_act" not in obs_dict  # not implemented yet
+        assert "past_action" not in obs_dict  # not implemented yet
         # normalize input
         nobs = self.normalizer.normalize(obs_dict)
         if "embedding" in obs_dict:
@@ -454,8 +472,8 @@ class DiffusionTransformerHybridImagePolicy(BaseImagePolicy):
             act_cond = self.normalizer["action"].normalize(act_cond)
 
         if self.use_hist_action_as_input:
-            past_action = nobs["action"]
-            cond = torch.concatenate([cond, past_action], dim=-1)
+            past_action = nactions[:, :To]
+            cond = torch.cat([cond, past_action], dim=-1)
 
         # run sampling
         nsample = self.conditional_sample(cond_data, cond_mask, cond=cond, act=act_cond, **self.kwargs)
@@ -513,7 +531,7 @@ class DiffusionTransformerHybridImagePolicy(BaseImagePolicy):
                 # reshape back to B, T, Do
                 cond = nobs_features.reshape(batch_size, To, -1)
             if self.pred_action_steps_only:
-                start = To - 1
+                start = To  # - 1
                 end = start + self.n_action_steps
                 trajectory = nactions[:, start:end]
         else:
@@ -525,8 +543,8 @@ class DiffusionTransformerHybridImagePolicy(BaseImagePolicy):
             trajectory = torch.cat([nactions, nobs_features], dim=-1).detach()
 
         if self.use_hist_action_as_input:
-            hist_action = nactions[:, :To]
-            cond = torch.concat([cond, hist_action], dim=-1)
+            hist_action = nobs["past_action"]
+            cond = torch.cat([cond, hist_action], dim=-1)
 
         # generate impainting mask
         if self.pred_action_steps_only:

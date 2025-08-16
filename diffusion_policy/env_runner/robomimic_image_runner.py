@@ -248,7 +248,7 @@ class RobomimicImageRunner(BaseImageRunner):
 
             # start rollout
             obs = env.reset()
-            past_action = None
+            past_action = collections.deque(maxlen=self.n_obs_steps)
             policy.reset()
 
             env_name = self.env_meta["env_name"]
@@ -266,9 +266,9 @@ class RobomimicImageRunner(BaseImageRunner):
                 # create obs dict
                 np_obs_dict = dict(obs)
 
-                if self.past_action and (past_action is not None):
+                if self.past_action and (len(past_action) > 0):
                     # TODO: not tested
-                    np_obs_dict["past_action"] = past_action[:, -(self.n_obs_steps - 1) :].astype(np.float32)
+                    np_obs_dict["past_action"] = np.concatenate(past_action, axis=1)
 
                 # device transfer
                 obs_dict = dict_apply(np_obs_dict, lambda x: torch.from_numpy(x).to(device="cuda"))
@@ -337,13 +337,14 @@ class RobomimicImageRunner(BaseImageRunner):
                 # deal with chunked actions
                 for i in range(env_action.shape[1]):
                     act_hist.append(env_action[:, i : i + 1])
+                    past_action.append(env_action[:, i : i + 1])
 
                 if self.abs_action:
                     env_action = self.undo_transform_action(action)
 
                 obs, reward, done, info = env.step(env_action)
                 done = np.all(done)
-                past_action = action
+                # past_action = action
 
                 # update pbar
                 pbar.update(action.shape[1])

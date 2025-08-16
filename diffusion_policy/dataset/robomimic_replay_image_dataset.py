@@ -45,6 +45,7 @@ class RobomimicReplayImageDataset(BaseImageDataset):
         pad_before=0,
         pad_after=0,
         use_embed_if_present=False,
+        use_past_action=False,
         n_obs_steps=None,
         abs_action=False,
         rot_rep_orig="axis_angle",
@@ -65,6 +66,7 @@ class RobomimicReplayImageDataset(BaseImageDataset):
         )
 
         self.use_embed_if_present = use_embed_if_present
+        self.use_past_action = use_past_action
         self.subsample_frames = subsample_frames
         self.subsampling_method = subsampling_method
         self.image_transforms = transform = T.Compose(
@@ -139,6 +141,8 @@ class RobomimicReplayImageDataset(BaseImageDataset):
         keys = list(replay_buffer.keys())
         if self.use_embed_if_present and "embedding" in keys:
             keys = ["embedding", "action"]
+        if self.use_past_action:
+            keys += ["past_action"]
 
         sampler = SequenceSampler(
             replay_buffer=replay_buffer,
@@ -173,6 +177,8 @@ class RobomimicReplayImageDataset(BaseImageDataset):
         keys = list(self.replay_buffer.keys())
         if self.use_embed_if_present and "embedding" in keys:
             keys = ["embedding", "action"]
+        if self.use_past_action:
+            keys += ["past_action"]
         val_set.sampler = SequenceSampler(
             replay_buffer=self.replay_buffer,
             sequence_length=(self.horizon - self.n_obs_steps) + self.n_obs_steps * self.subsample_frames,
@@ -219,6 +225,8 @@ class RobomimicReplayImageDataset(BaseImageDataset):
             elif key.endswith("quat"):
                 # quaternion is in [-1,1] already
                 this_normalizer = get_identity_normalizer_from_stat(stat)
+            elif key == "past_action":
+                this_normalizer = normalizer["action"]
             else:
                 raise RuntimeError("unsupported")
             normalizer[key] = this_normalizer
@@ -249,6 +257,8 @@ class RobomimicReplayImageDataset(BaseImageDataset):
         if self.use_embed_if_present:
             rgb_keys = []
             lowdim_keys = ["embedding"]
+        if self.use_past_action:
+            keys += ["past_action"]
 
         for key in rgb_keys:
             # move channel last to channel first
@@ -370,6 +380,8 @@ def _convert_robomimic_to_replay(
         _ = meta_group.array("episode_ends", episode_ends, dtype=np.int64, compressor=None, overwrite=True)
         # save lowdim data
         for key in tqdm(lowdim_keys + ["action"], desc="Loading lowdim data"):
+            if key == "past_action":
+                continue
             data_key = "obs/" + key
             if key == "action":
                 data_key = act_key
@@ -380,11 +392,23 @@ def _convert_robomimic_to_replay(
                 this_data.append(demo[data_key][:].astype(np.float32))
             this_data = np.concatenate(this_data, axis=0)
             if key == "action":
+                past_action = np.zeros((1,) + this_data[-1].shape, dtype=np.float32)
+                past_action = np.concatenate((past_action, this_data[:-1]), axis=0)
+                assert past_action.shape == this_data.shape
                 this_data = _convert_actions(
                     raw_actions=this_data, abs_action=abs_action, rotation_transformer=rotation_transformer
                 )
-                print(n_steps, tuple(shape_meta["action"]["shape"]), this_data.shape)
                 assert this_data.shape == (n_steps,) + tuple(shape_meta["action"]["shape"])
+                past_action_data = _convert_actions(
+                    raw_actions=past_action, abs_action=abs_action, rotation_transformer=rotation_transformer
+                )
+                assert past_action_data.shape == (n_steps,) + tuple(shape_meta["action"]["shape"])
+
+                # this_data = _convert_actions(
+                #     raw_actions=this_data, abs_action=abs_action, rotation_transformer=rotation_transformer
+                # )
+                # print(n_steps, tuple(shape_meta["action"]["shape"]), this_data.shape)
+                # assert this_data.shape == (n_steps,) + tuple(shape_meta["action"]["shape"])
             else:
                 print(n_steps, tuple(shape_meta["action"]["shape"]), this_data.shape)
 
@@ -397,6 +421,16 @@ def _convert_robomimic_to_replay(
                 compressor=None,
                 dtype=this_data.dtype,
             )
+
+            if key == "action":
+                _ = data_group.array(
+                    name="past_action",
+                    data=past_action_data,
+                    shape=this_data.shape,
+                    chunks=this_data.shape,
+                    compressor=None,
+                    dtype=this_data.dtype,
+                )
 
         def img_copy(zarr_arr, zarr_idx, hdf5_arr, hdf5_idx):
             try:

@@ -17,7 +17,7 @@ checkpoint:
     mode: max
     monitor_key: test_mean_score
 dataloader:
-  batch_size: 64
+  batch_size: 512
   num_workers: 8
   persistent_workers: false
   pin_memory: true
@@ -152,7 +152,8 @@ task:
     _target_: diffusion_policy.dataset.robomimic_replay_image_dataset.RobomimicReplayImageDataset
     abs_action: true
     use_embed_if_present: {REMINDER TO INSERT CACHE EMBEDDINGS}
-    dataset_path: data/robomimic/datasets/square/mh/image_abs.hdf5
+    use_past_action: false
+    dataset_path: data/robomimic/datasets/square/mh/image_abs3.hdf5
     horizon: ${global_horizon}
     n_obs_steps: ${global_obs}
     pad_after: 7
@@ -190,13 +191,13 @@ task:
           - 2
     use_cache: false
     val_ratio: 0.02
-  dataset_path: data/robomimic/datasets/square/mh/image_abs.hdf5
+  dataset_path: data/robomimic/datasets/square/mh/image_abs3.hdf5
   dataset_type: mh
   env_runner:
     _target_: diffusion_policy.env_runner.robomimic_image_runner.RobomimicImageRunner
     abs_action: true
     crf: 22
-    dataset_path: data/robomimic/datasets/square/mh/image_abs.hdf5
+    dataset_path: data/robomimic/datasets/square/mh/image_abs3.hdf5
     fps: 10
     max_steps: 500
     n_action_steps: ${global_action}

@@ -17,7 +17,7 @@ checkpoint:
     mode: max
     monitor_key: test_mean_score
 dataloader:
-  batch_size: 64
+  batch_size: 256
   num_workers: 8
   persistent_workers: false
   pin_memory: true
@@ -153,6 +153,7 @@ task:
     _target_: diffusion_policy.dataset.robomimic_replay_image_dataset.RobomimicReplayImageDataset
     abs_action: true
     use_embed_if_present: false
+    use_past_action: true
     dataset_path: data/robomimic/datasets/square/mh/image_abs.hdf5
     horizon: ${global_horizon}
     n_obs_steps: ${global_obs}
@@ -189,7 +190,7 @@ task:
         robot0_gripper_qpos:
           shape:
             - 2
-    use_cache: true
+    use_cache: false
     val_ratio: 0.02
   dataset_path: data/robomimic/datasets/square/mh/image_abs.hdf5
   dataset_type: mh
@@ -271,7 +272,7 @@ task:
   task_name: square
 task_name: square_image
 training:
-  checkpoint_every: 100
+  checkpoint_every: 1
   debug: false
   device: cuda:0
   gradient_accumulate_every: 1
@@ -281,7 +282,7 @@ training:
   max_val_steps: null
   num_epochs: 3500
   resume: true
-  rollout_every: 100
+  rollout_every: 1
   sample_every: 5
   seed: 42
   tqdm_interval_sec: 1.0
